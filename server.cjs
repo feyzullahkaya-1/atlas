@@ -1,0 +1,69 @@
+'use strict';
+const http=require('node:http'),crypto=require('node:crypto'),fs=require('node:fs'),path=require('node:path');
+const bank=require('./questions.json');
+const random=a=>a[crypto.randomInt(a.length)],shuffle=a=>{a=[...a];for(let i=a.length-1;i>0;i--){const j=crypto.randomInt(i+1);[a[i],a[j]]=[a[j],a[i]]}return a},points=[100,150,200,250,300];
+function makeQuestions(category='mixed'){
+ const route=shuffle(bank.countries).slice(0,5),cats=shuffle(['geo','history','sport','science','social','animals','music']),used=new Set();
+ return route.map((c,rank)=>{const cat=category==='mixed'?cats[rank]:category,level=[1,1,2,3,3][rank];let q;
+ const four=(answer,pool)=>shuffle([answer,...shuffle([...new Set(pool)].filter(x=>x!==answer)).slice(0,3)]);
+ if(cat==='geo'){
+ if(rank===0)q={text:'Bu bayrak hangi ülkeye ait?',answer:c.name,choices:four(c.name,bank.countries.map(x=>x.name)),explain:'Bu, '+c.name+' bayrağıdır.'};
+ if(rank===1)q={text:'Sarı sınırlarla gösterilen ülke hangisi?',answer:c.name,choices:four(c.name,bank.countries.map(x=>x.name)),explain:'Gösterilen ülke '+c.name+'.'};
+ if(rank===2)q={text:c.name+' ülkesinin başkenti hangisi?',answer:c.capital,choices:four(c.capital,bank.countries.map(x=>x.capital)),explain:c.name+' ülkesinin başkenti '+c.capital+'.'};
+ if(rank===3){const answer=c.site+' — '+c.city;q={text:'Hangi simge ve şehir eşleştirmesi doğrudur?',answer,choices:shuffle([answer,...shuffle(bank.countries.filter(x=>x.id!==c.id)).slice(0,3).map(x=>x.site+' — '+bank.countries.find(z=>z.capital!==x.city&&z.id!==x.id).capital)]),explain:c.site+', '+c.city+' şehrindedir.'}}
+ if(rank===4){const answer=c.capital+' — '+c.language;q={text:'Gösterilen ülkenin başkenti ve yaygın dili hangi seçenekte doğru?',answer,choices:shuffle([answer,c.other+' — '+c.language,c.capital+' — '+random(bank.countries.filter(x=>x.language!==c.language)).language,random(bank.countries.filter(x=>x.capital!==c.capital)).capital+' — '+c.language]),explain:c.capital+' — '+c.language+' eşleştirmesi doğrudur.'}}
+ }else if(cat==='animals'){const a=random(bank.animals.filter(x=>!used.has(x.id)));used.add(a.id);q={text:'Dinlediğin sesi hangi hayvan çıkarıyor?',answer:a.name,choices:four(a.name,bank.animals.map(x=>x.name)),explain:'Bu, '+a.name.toLocaleLowerCase('tr-TR')+' sesidir.',audio:{type:'animal',key:a.id}}}
+ else if(cat==='music'){let pool=bank.music.filter(x=>x.level===level&&!used.has(x.id));if(!pool.length)pool=bank.music.filter(x=>!used.has(x.id));const a=random(pool);used.add(a.id);q={text:a.text,answer:a.answer,choices:shuffle([a.answer,...a.wrong]),explain:a.info,audio:{type:'music',key:a.id}}}
+ else{let pool=bank.trivia.filter(x=>x.c===c.key&&x.category===cat&&x.level===level);if(!pool.length)pool=bank.trivia.filter(x=>x.c===c.key&&x.category===cat);const a=random(pool);q={text:a.text,answer:a.answer,choices:shuffle([a.answer,...a.wrong]),explain:'Doğru cevap: '+a.answer+'.'}}
+ return{...q,rank,country:c.key,category:cat,level,points:points[rank],countryCredit:!q.audio,id:crypto.randomUUID()};
+ });
+}
+function createAtlasServer(options={}){
+ const clock=options.now||Date.now,users=new Map(),byName=new Map(),tokens=new Map(),rooms=new Map(),invites=new Map(),queue=new Set(),limits=new Map(),instanceId=crypto.randomUUID();
+ const categories=new Set(['mixed','geo','history','sport','science','social','animals','music']);
+ const fail=(status,message)=>{const e=Error(message);e.status=status;throw e},pub=u=>({id:u.id,username:u.username,name:u.name,country:u.country,animal:u.animal,total:u.total,online:clock()-u.seen<30000});
+ function getUser(name){const u=users.get(byName.get(String(name||'').replace(/^@/,'').toLowerCase()));if(!u)fail(404,'Kullanıcı bulunamadı.');return u}
+ function startRound(r){r.phase=r.questions[r.rank].audio?'listening':'question';r.answers=[null,null];r.heard=[false,false];r.started=clock();r.deadline=r.phase==='question'?clock()+10000:null;r.prepareUntil=clock()+15000;r.advanceAt=null}
+ function newRoom(a,b,cat){if(a.room||b.room)fail(409,'Oyunculardan biri zaten maçta.');const r={id:crypto.randomUUID(),players:[a.id,b.id],questions:makeQuestions(cat),rank:0,scores:[0,0],streaks:[0,0],history:[],phase:'ready',ready:[false,false],created:clock(),category:cat};rooms.set(r.id,r);a.room=b.room=r.id;a.lastRoom=b.lastRoom=null;queue.delete(a.id);queue.delete(b.id);return r}
+ function resolve(r){if(r.phase==='result'||r.phase==='finished')return;const q=r.questions[r.rank],answer=r.answers.map(a=>a?.choice??null),correct=answer.map(x=>x===q.answer);correct.forEach((ok,i)=>{r.streaks[i]=ok?r.streaks[i]+1:0;if(ok)r.scores[i]+=q.points+(r.streaks[i]>=3?(r.streaks[i]-2)*25:0)});r.history.push({q,answers:answer,correct,scores:[...r.scores]});r.phase='result';r.advanceAt=clock()+1000}
+ function finish(r){r.phase='finished';r.finished=clock();r.players.forEach((id,i)=>{const u=users.get(id);if(u){u.total+=r.scores[i];u.games++;u.room=null;u.lastRoom=r.id}})}
+ function tickRoom(r){const now=clock();if(r.phase==='ready'&&now-r.created>60000){r.phase='cancelled';for(const id of r.players){const u=users.get(id);if(u?.room===r.id)u.room=null}return}
+ if(r.phase==='listening'&&now>=r.prepareUntil){r.heard.forEach((heard,i)=>{if(!heard)r.answers[i]={choice:null,at:now}});r.phase='question';r.deadline=now+10000;if(r.answers.every(Boolean))resolve(r)}
+ if(r.phase==='question'&&(now>=r.deadline||r.answers.every(Boolean)))resolve(r);
+ if(r.phase==='result'&&now>=r.advanceAt){if(r.rank===4)finish(r);else{r.rank++;startRound(r)}}}
+ function viewRoom(r,u){tickRoom(r);const q=r.questions[r.rank],i=r.players.indexOf(u.id),reveal=r.phase==='result'||r.phase==='finished';const publicQ={...q};if(!reveal){delete publicQ.answer;delete publicQ.explain}return{id:r.id,phase:r.phase,rank:r.rank,category:r.category,players:r.players.map(id=>pub(users.get(id))),you:i,serverNow:clock(),deadline:r.deadline,prepareUntil:r.prepareUntil,answered:r.answers?.map(Boolean)||[false,false],heard:r.heard||[false,false],ready:r.ready,scores:reveal?r.scores:(r.history.at(-1)?.scores||[0,0]),question:r.phase==='ready'?null:publicQ,result:reveal?r.history.at(-1):null,history:r.phase==='finished'?r.history:undefined,advanceAt:r.advanceAt}}
+ function state(u){if(u.room)tickRoom(rooms.get(u.room));return{instanceId,serverNow:clock(),profile:pub(u),room:(u.room||u.lastRoom)&&rooms.has(u.room||u.lastRoom)?viewRoom(rooms.get(u.room||u.lastRoom),u):null,invitations:[...invites.values()].filter(x=>x.to===u.id&&x.expires>clock()).map(x=>({id:x.id,from:pub(users.get(x.from)),category:x.category,expires:x.expires})),friends:[...u.friends].map(id=>pub(users.get(id))),requests:[...users.values()].filter(x=>x.requests.has(u.id)).map(pub),queue:queue.has(u.id),temporaryAccounts:true}}
+ const server=http.createServer(async(req,res)=>{
+ const origin=req.headers.origin;res.setHeader('Access-Control-Allow-Origin',origin==='https://appassets.androidplatform.net'?origin:'*');res.setHeader('Access-Control-Allow-Headers','Content-Type,Authorization');res.setHeader('Access-Control-Allow-Methods','GET,POST,OPTIONS');res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');
+ if(req.method==='OPTIONS'){res.writeHead(204);res.end();return}
+ const json=(status,data)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(data))};
+ try{const url=new URL(req.url,'http://localhost'),ip=req.socket.remoteAddress,lim=limits.get(ip)||{at:clock(),count:0};if(clock()-lim.at>60000){lim.at=clock();lim.count=0}lim.count++;limits.set(ip,lim);if(lim.count>1800)fail(429,'Çok sık istek gönderildi. Biraz bekle.');
+ if(req.method==='GET'&&url.pathname==='/health'){json(200,{ok:true,version:5,instanceId});return}
+ if(req.method==='GET'&&url.pathname==='/'){const nested=path.join(__dirname,'public','index.html'),p=fs.existsSync(nested)?nested:path.join(__dirname,'index.html');if(fs.existsSync(p)){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});res.end(fs.readFileSync(p));return}json(200,{name:'Atlas online test',version:5});return}
+ let body={};if(req.method==='POST'){let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>16384)fail(413,'İstek çok büyük.')}try{body=JSON.parse(raw||'{}')}catch(e){fail(400,'Geçersiz JSON.')}}
+ if(req.method==='POST'&&url.pathname==='/v1/register'){
+ const username=String(body.username||'').trim().replace(/^@/,'').toLowerCase();if(!/^[a-z0-9_][a-z0-9_.]{2,19}$/.test(username))fail(400,'Kullanıcı adı 3–20 karakter olmalı.');if(byName.has(username))fail(409,'Bu kullanıcı adı alınmış. Profilinde farklı bir ad seç.');if(users.size>=500)fail(503,'Test sunucusu kapasitesine ulaştı.');
+ const token=crypto.randomBytes(32).toString('base64url'),u={id:crypto.randomUUID(),username,name:String(body.name||username).slice(0,20),country:/^[A-Z]{2}$/.test(body.country)?body.country:'TR',animal:['fox','panda','owl','cat','wolf','rabbit','koala','tiger'].includes(body.animal)?body.animal:'fox',total:0,games:0,seen:clock(),friends:new Set(),requests:new Set(),room:null};users.set(u.id,u);byName.set(username,u.id);tokens.set(token,u.id);json(201,{token,...state(u)});return}
+ const auth=req.headers.authorization?.match(/^Bearer (.+)$/)?.[1],u=users.get(tokens.get(auth));if(!u)fail(401,'Oturum yenilenmeli.');u.seen=clock();
+ if(req.method==='GET'&&url.pathname==='/v1/state'){json(200,state(u));return}
+ if(req.method==='GET'&&url.pathname==='/v1/leaderboard'){json(200,{players:[...users.values()].sort((a,b)=>b.total-a.total).slice(0,100).map(pub),temporary:true});return}
+ if(req.method!=='POST')fail(404,'İşlem bulunamadı.');
+ if(url.pathname==='/v1/friends/request'){const other=getUser(body.username);if(other.id===u.id)fail(400,'Kendini ekleyemezsin.');if(other.requests.has(u.id)){u.friends.add(other.id);other.friends.add(u.id);other.requests.delete(u.id)}else u.requests.add(other.id);json(200,state(u));return}
+ if(url.pathname==='/v1/friends/accept'){const other=getUser(body.username);if(!other.requests.has(u.id))fail(404,'Arkadaş isteği bulunamadı.');other.requests.delete(u.id);u.friends.add(other.id);other.friends.add(u.id);json(200,state(u));return}
+ if(url.pathname==='/v1/invite'){const other=getUser(body.username);if(other.id===u.id)fail(400,'Kendinle karşılaşamazsın.');if(u.room||other.room)fail(409,'Oyunculardan biri zaten maçta.');const invitation={id:crypto.randomUUID(),from:u.id,to:other.id,category:categories.has(body.category)?body.category:'mixed',expires:clock()+60000};invites.set(invitation.id,invitation);json(200,{invited:other.username,expires:invitation.expires});return}
+ if(url.pathname==='/v1/invite/accept'){const invitation=invites.get(body.id);if(!invitation||invitation.to!==u.id||invitation.expires<clock())fail(404,'Davetin süresi doldu.');const from=users.get(invitation.from);newRoom(from,u,invitation.category);invites.delete(invitation.id);json(200,state(u));return}
+ if(url.pathname==='/v1/queue'){if(u.room)fail(409,'Zaten maçtasın.');const cat=categories.has(body.category)?body.category:'mixed';u.queueCategory=cat;queue.add(u.id);const other=[...queue].map(id=>users.get(id)).find(x=>x.id!==u.id&&!x.room&&clock()-x.seen<30000&&x.queueCategory===cat);if(other)newRoom(other,u,cat);json(200,state(u));return}
+ if(url.pathname==='/v1/queue/cancel'){queue.delete(u.id);json(200,state(u));return}
+ const m=url.pathname.match(/^\/v1\/rooms\/([^/]+)\/(ready|heard|answer|leave|rematch)$/);if(!m)fail(404,'İşlem bulunamadı.');const r=rooms.get(m[1]);if(!r||!r.players.includes(u.id))fail(404,'Maç bulunamadı.');tickRoom(r);const me=r.players.indexOf(u.id),action=m[2];
+ if(action==='ready'){if(r.phase==='ready'){r.ready[me]=true;if(r.ready.every(Boolean))startRound(r)}}
+ if(action==='heard'){if(r.phase!=='listening'&&r.phase!=='question')fail(409,'Bu soru dinleme aşamasında değil.');if(body.questionId!==r.questions[r.rank].id)fail(409,'Soru değişti.');r.heard[me]=true;if(r.phase==='listening'&&r.heard.every(Boolean)){r.phase='question';r.deadline=clock()+10000}}
+ if(action==='answer'){if(r.phase!=='question')fail(409,'Cevap süresi kapandı.');const q=r.questions[r.rank];if(body.questionId!==q.id)fail(409,'Soru değişti.');if(!q.choices.includes(body.choice))fail(400,'Geçersiz cevap.');if(!r.answers[me]){r.answers[me]={choice:body.choice,at:clock()};if(r.answers.every(Boolean))resolve(r)}}
+ if(action==='leave'){if(r.phase!=='finished'&&r.phase!=='cancelled'){r.phase='cancelled';for(const id of r.players){const p=users.get(id);if(p?.room===r.id)p.room=null}}}
+ if(action==='rematch'){if(r.phase!=='finished')fail(409,'Önce maç bitmeli.');const other=users.get(r.players[1-me]);if(u.room||other.room)fail(409,'Oyunculardan biri maçta.');const invitation={id:crypto.randomUUID(),from:u.id,to:other.id,category:r.category,expires:clock()+60000};invites.set(invitation.id,invitation)}
+ json(200,{...state(u),match:viewRoom(r,u)});
+ }catch(e){json(e.status||500,{error:e.status?e.message:'Sunucu isteği tamamlayamadı.'})}
+ });
+ const timer=setInterval(()=>{for(const r of rooms.values()){tickRoom(r);if(clock()-(r.finished||r.created)>3600000)rooms.delete(r.id)}for(const [id,i]of invites)if(i.expires<clock())invites.delete(id);for(const id of queue){const u=users.get(id);if(!u||clock()-u.seen>30000)queue.delete(id)}for(const [ip,l]of limits)if(clock()-l.at>60000)limits.delete(ip)},100);timer.unref();server.on('close',()=>clearInterval(timer));
+ return{server,users,rooms,invites,queue,tickRoom,instanceId};
+}
+module.exports={createAtlasServer,makeQuestions};if(require.main===module){const {server}=createAtlasServer();server.listen(Number(process.env.PORT)||3000,'0.0.0.0',()=>console.log('Atlas online test listening'));process.once('SIGTERM',()=>{server.close(()=>process.exit(0));setTimeout(()=>{server.closeAllConnections();process.exit(0)},5000).unref()});}
