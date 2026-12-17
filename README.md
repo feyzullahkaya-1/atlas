@@ -1,5 +1,9 @@
 # Atlas çevrimiçi test sunucusu
 
+Canlı oyun: https://atlas-dunya-test-fk.onrender.com
+
+Android 0.6 test APK'sında bu adres hazır tanımlıdır. İki telefonda farklı kullanıcı adı seçip Çevrimiçi düello menüsünden birbirinizi davet edebilirsiniz.
+
 İki gerçek oyuncu aynı soru için ortak 10 saniye kullanır. Cevaplar, zaman aşımı, seri bonusları ve toplam maç puanı sunucuda hesaplanır. Yanıtı ve açıklamayı iki cevap da kilitlenmeden istemciye göndermez. Beş turdan sonra arkadaşlar yeniden davet göndererek sınırsız rövanş oynayabilir.
 
 ## Çalıştırma
