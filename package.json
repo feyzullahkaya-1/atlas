@@ -1,1 +1,1 @@
-{"name":"atlas-online-test","version":"0.5.0","private":true,"engines":{"node":">=22"},"scripts":{"start":"node server.cjs","test":"node --test server.test.cjs"}}
+{"name":"atlas-sunucu","version":"2.0.0","private":true,"main":"server.js","scripts":{"start":"node server.js","test":"node --test server.test.cjs"},"engines":{"node":">=18"}}
